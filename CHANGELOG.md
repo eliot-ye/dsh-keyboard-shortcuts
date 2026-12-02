@@ -25,6 +25,16 @@ Changelog entries are written by hand; the release flow itself is documented in
   on Desktop.
 - Web client (`client.js`) is injected immediately on page load.
 
+## [1.1.1] - 2026-12-02
+
+### Fixed
+
+- Ask-popup digit selection was hardcoded to options 1..3, so `Alt` + `4`..`9`
+  did nothing even when the question had more options. Digits 1..9 now all select
+  the matching visible option (both the registry `resolve` path and the Desktop
+  capture listener), matching the hint badges, which already numbered 1..N.
+  Falls back to session switching when the popup is closed / has no option.
+
 ## [1.1.0] - 2026-11-19
 
 ### Added
@@ -46,6 +56,7 @@ Changelog entries are written by hand; the release flow itself is documented in
   typecheck` and `npm test` steps that do not exist (the bundle is plain JS with
   no `scripts` section, `tsconfig.json`, or test suite). Added this changelog.
 
-[Unreleased]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/releases/tag/v1.1.0
 [1.0.0]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/releases/tag/v1.0.0
