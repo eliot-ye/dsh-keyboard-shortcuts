@@ -126,7 +126,7 @@
 
 ### Requirement: Desktop 捕获监听 MUST 在弹窗打开时优先选中弹窗选项
 
-desktop 捕获 DOM 监听对 `Digit1..3` SHALL 与 registry `resolve` 共用同一"弹窗是否打开"谓词：ask 弹窗打开且当前问题有可选选项时 SHALL 选中第 n 个选项（点击对应选项按钮，按 `role="radio"`/`"checkbox"` 定位）并 `preventDefault()` + `stopPropagation()`；弹窗未打开时 SHALL 执行 `openSessionAt(ctx, index)` 切换会话；IME 组合进行中 SHALL 跳过不执行。
+desktop 捕获 DOM 监听对 `Digit1..9` SHALL 与 registry `resolve` 共用同一"弹窗是否打开"谓词：ask 弹窗打开且当前问题有可选选项时 SHALL 选中第 n 个选项（点击对应选项按钮，按 `role="radio"`/`"checkbox"` 定位）并 `preventDefault()` + `stopPropagation()`；弹窗未打开时 SHALL 执行 `openSessionAt(ctx, index)` 切换会话；IME 组合进行中 SHALL 跳过不执行。
 
 #### Scenario: 弹窗打开时 Alt+数字选中选项
 

@@ -36,7 +36,7 @@ the whole dialog can be answered from the keyboard:
 
 | Action | Desktop (macOS/Windows/Linux) | Web (macOS/Windows) |
 | --- | --- | --- |
-| Select option N (single choice) | `Alt` + `1`..`3` | `Cmd/Ctrl` + `Alt` + `1`..`3` |
+| Select option N (single choice) | `Alt` + `1`..`9` | `Cmd/Ctrl` + `Alt` + `1`..`9` |
 | Submit / advance | `Alt` + `S` | `Cmd/Ctrl` + `Alt` + `S` |
 | Move highlight to next / previous option | `↓` / `↑` | `↓` / `↑` |
 | Select / deselect the highlighted option | `Space` | `Space` |

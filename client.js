@@ -543,17 +543,15 @@ window.__ModuleLoader__.load({
                 regions: ['page', 'editable'],
                 modals: ['sidebar'],
                 resolve: () => {
-                  // Ask popup open: digits 1..3 select that question's option
+                  // Ask popup open: digits 1..9 select that question's option
                   // instead of switching sessions (the popup is what the user
                   // is deciding on right now). Falls back to session switching
                   // when the popup is closed / has no selectable option.
-                  if (index < 3) {
-                    const popup = askPopupTargets();
-                    if (popup) {
-                      return popup.pick(index)
-                        ? { status: 'handled', run: () => {} }
-                        : { status: 'blocked', reason: '弹窗没有第 ' + n + ' 个选项 / no option ' + n };
-                    }
+                  const popup = askPopupTargets();
+                  if (popup) {
+                    return popup.pick(index)
+                      ? { status: 'handled', run: () => {} }
+                      : { status: 'blocked', reason: '弹窗没有第 ' + n + ' 个选项 / no option ' + n };
                   }
                   // Desktop: EXECUTE here so the native keyboard bridge can drive
                   // the switch. On this macOS build the digit keydown never
@@ -656,18 +654,12 @@ window.__ModuleLoader__.load({
                 } else {
                   const digits = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9'];
                   const digit = digits.indexOf(event.code);
-                  // Ask popup open: digits 1..3 select that question's option
+                  // Ask popup open: digits 1..9 select that question's option
                   // (same unified predicate as the registry resolve), otherwise
                   // fall back to session switching.
-                  if (digit >= 0 && digit < 3) {
+                  if (digit >= 0) {
                     const popup = askPopupTargets();
-                    if (popup) {
-                      handled = popup.pick(digit);
-                    } else {
-                      handled = openSessionAt(ctx, digit);
-                    }
-                  } else if (digit >= 0) {
-                    handled = openSessionAt(ctx, digit);
+                    handled = popup ? popup.pick(digit) : openSessionAt(ctx, digit);
                   }
                 }
                 if (handled) {
