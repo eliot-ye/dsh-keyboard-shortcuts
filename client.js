@@ -7,20 +7,25 @@
  *  - Web: the registry's DOM adapter dispatches (`installKeyboard` runs with
  *    `native = false`), so commands registered via `ctx.shortcuts` fire directly.
  *  - Desktop (macOS/Windows): that same adapter is created with `native = true`
- *    and returns *before* `shortcuts.dispatch` (`if (native) return;`), so a
- *    registered command only fires if the native preload bridge forwards the
- *    gesture. Bare Alt+digit is a dead key on macOS and its keydown never even
- *    reaches the page, so registry-only commands never fire there.
+ *    and returns *before* `shortcuts.dispatch` (`if (native) return;`). Instead
+ *    the native keyboard bridge intercepts ANY registered *bound* chord at the
+ *    `before-input-event` level, calls `preventDefault()` (so the keydown AND
+ *    keyup never reach the renderer DOM), and forwards it over IPC to
+ *    `registry.dispatch` -> the command's `resolve`. A modifier key alone is
+ *    returned early and DOES reach the DOM.
  *
- * Therefore the action is executed by a thin capture-phase DOM listener on
- * Desktop (the only reliable path there), and by the registry on Web. Commands
- * are still registered with `ctx.shortcuts` on both so they appear in DSH's
- * shortcut reference UI and get conflict detection; on Desktop their `resolve`
- * returns `pass` so the DOM listener is the single executor (no double-fire).
+ * Therefore on Desktop a bound chord is executed by the command `resolve` (the
+ * native bridge's dispatch path), while the capture-phase DOM listener is the
+ * fallback for chords the bridge does NOT intercept (a built-in rebound away,
+ * or an unbound key): those keydowns reach the DOM and the listener runs the
+ * same action. On Web the registry path is the sole executor. Commands are
+ * registered on both so they appear in DSH's shortcut reference UI and get
+ * conflict detection.
  *
  * Key choice: Desktop uses the primary modifier alone (Cmd on macOS / Ctrl on
- * Windows+Linux) — Cmd+digit's keydown dispatches normally, unlike Alt+digit.
- * Web uses primary+Alt, because a bare primary is reserved there.
+ * Windows+Linux) — Cmd+digit's keydown dispatches normally, unlike Alt+digit
+ * (a dead key, which the bridge skips via its `composing` early-return and so
+ * never intercepts). Web uses primary+Alt, because a bare primary is reserved.
  *
  * Commands
  *   keyboard.session-1 .. keyboard.session-9  open the Nth sidebar session
@@ -30,15 +35,16 @@
  * document order): exactly the current workspace's unarchived sessions as DSH
  * displays them after its grouping / recency / pin filter.
  *
- * Digit switching on Desktop is driven by the command `resolve` instead: the
- * native keyboard bridge intercepts a *bound* chord before it reaches the
- * renderer DOM, so Alt+digit never becomes a DOM keydown there — but the bridge
- * still dispatches it to the registered command, whose resolve does the switch.
- * Letters (N/I) do reach the DOM, so they are handled by the capture listener.
+ * Digit switching / composer focus / ask-submit on Desktop are all driven by
+ * the command `resolve`: the native keyboard bridge intercepts a *bound* chord
+ * before it reaches the renderer DOM, so Cmd+digit / Cmd+I / Cmd+S never become
+ * a DOM keydown there — but the bridge still dispatches them to the registered
+ * command, whose resolve does the work. (The capture listener only handles
+ * chords that reach the DOM, i.e. ones the bridge did not intercept.)
  *
  * The composer is a Lexical `contenteditable` exposed by `[data-composer-input]`
  * (NOT a textarea). While the shortcut modifier is held, a numbered hint badge
- * is drawn on each target and hidden on release.
+ * is drawn on each target and hidden on release / chord completion.
  */
 
 window.__ModuleLoader__.load({
@@ -47,7 +53,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
 
-    const ALT_ONLY = ['alt'];
+    const PRIMARY_ONLY = ['primary'];
     const PRIMARY_ALT = ['primary', 'alt'];
 
     const SESSION_ROW_SELECTOR = '[data-row-key^="session:"]';
@@ -73,23 +79,35 @@ window.__ModuleLoader__.load({
     // dsh-client-ui-user-questions built output (see design D2).
     const ASK_FOOTER_SELECTOR = '[data-question-key] footer';
 
+    /** DSH built-in shortcuts whose targets get a hint badge while the primary
+     *  modifier is held (the user's chosen subset). The target element is
+     *  located via the `aria-keyshortcuts` attribute DSH injects on the actual
+     *  control (value = the command's current binding, e.g. `Meta+N` on macOS),
+     *  which is stable and locale-independent. */
+    const BUILTIN_BADGES = [
+      { id: 'session.new', label: 'N' },
+      { id: 'session.search', label: 'K' },
+      { id: 'workspace.add', label: 'O' }
+    ];
+
     /** Set by the hint overlay on mount; called by the actions to hide the
-     *  badges deterministically. For Alt+digit the native bridge swallows the
-     *  keyup, so "hide on Alt release" never fires — hiding right after the
+     *  badges deterministically. For Cmd+digit the native bridge swallows the
+     *  keyup, so "hide on primary release" never fires — hiding right after the
      *  switch action runs is the reliable signal that the chord completed. */
     let requestHide = null;
 
-    /** Per-profile defaults for one physical key. Desktop uses plain Alt to match
-     *  the DOM gesture that actually works (the on-page diagnostic showed Alt+digit
-     *  reaches the renderer whenever macOS treats it as a live character rather
-     *  than a dead key). Web keeps primary+Alt (bare Alt is reserved there), and
-     *  `web:linux` is omitted: its allow-list admits only Slash/Comma/Period, so
-     *  a primary+Alt default there would make `register` throw. */
+    /** Per-profile defaults for one physical key. Desktop uses the primary
+     *  modifier alone (Cmd on macOS / Ctrl on Windows+Linux) to match DSH's own
+     *  desktop built-ins, and because Cmd+digit's keydown dispatches normally
+     *  (Alt+digit is a dead key on macOS). Web keeps primary+Alt (bare primary
+     *  is reserved there), and `web:linux` is omitted: its allow-list admits
+     *  only Slash/Comma/Period, so a primary+Alt default there would make
+     *  `register` throw. */
     function defaultsFor(code) {
       return {
-        'desktop:macos': { code, modifiers: ALT_ONLY },
-        'desktop:windows': { code, modifiers: ALT_ONLY },
-        'desktop:linux': { code, modifiers: ALT_ONLY },
+        'desktop:macos': { code, modifiers: PRIMARY_ONLY },
+        'desktop:windows': { code, modifiers: PRIMARY_ONLY },
+        'desktop:linux': { code, modifiers: PRIMARY_ONLY },
         'web:macos': { code, modifiers: PRIMARY_ALT },
         'web:windows': { code, modifiers: PRIMARY_ALT }
       };
@@ -119,16 +137,44 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** The DOM gesture the actions respond to. Desktop: Alt (with or without the
-     *  primary modifier). Evidence from the on-page diagnostic: whether macOS
-     *  delivers the digit keydown to the page depends on the current input
-     *  source — Option+digit is sometimes a live character (key='¡', keydown
-     *  arrives) and sometimes a dead key / menu-swallowed (no digit keydown).
-     *  Accepting Alt alone lets the DOM listener fire whenever the digit does
-     *  reach the page. Web: primary+Alt, because bare Alt is reserved there. */
+    /** True on macOS (the primary modifier is Cmd/Meta there, Ctrl elsewhere).
+     *  Mirrors DSH `normalizeBinding`'s `primary → meta/control` expansion. */
+    function isMacPlatform(ctx) {
+      const shortcuts = getService(ctx, 'shortcuts');
+      if (shortcuts && typeof shortcuts.platform === 'string') {
+        return /mac|darwin/i.test(shortcuts.platform);
+      }
+      try {
+        return /mac|darwin/i.test(document.documentElement.dataset.platform || navigator.platform || '');
+      } catch (_) {
+        return false;
+      }
+    }
+
+    /** True when the DSH primary modifier is held: Cmd/Meta on macOS, Ctrl
+     *  elsewhere — the same expansion `primary` uses in the shortcut registry,
+     *  so the DOM gesture and the registered binding always agree. */
+    function primaryHeld(ctx, event) {
+      return isMacPlatform(ctx) ? Boolean(event.metaKey) : Boolean(event.ctrlKey);
+    }
+
+    /** True when the released key IS the primary modifier itself (Meta on
+     *  macOS / Control elsewhere). Chromium reports a modifier's own flag as
+     *  still-true during its keyup, so `primaryHeld` alone would never clear
+     *  the overlay on a bare primary press+release — this is the explicit
+     *  "the primary key was just released" signal. */
+    function isPrimaryKey(ctx, event) {
+      return isMacPlatform(ctx) ? event.key === 'Meta' : event.key === 'Control';
+    }
+
+    /** The DOM gesture the actions respond to. Desktop: the primary modifier
+     *  alone (Cmd on macOS / Ctrl on Windows+Linux) — the same chord DSH's own
+     *  desktop built-ins use. Web: primary+Alt, because a bare primary is
+     *  reserved there (see isWebBindingAllowed: only Slash/Comma/Backslash admit
+     *  a bare primary). Shift never participates in this chord. */
     function gestureMatches(ctx, event) {
-      if (!event || event.shiftKey || !event.altKey) return false;
-      return isDesktop(ctx) ? true : Boolean(event.metaKey || event.ctrlKey);
+      if (!event || event.shiftKey || !primaryHeld(ctx, event)) return false;
+      return isDesktop(ctx) ? true : Boolean(event.altKey);
     }
 
     // --- Actions (shared by the Desktop DOM path and the Web registry path) ---
@@ -195,7 +241,7 @@ window.__ModuleLoader__.load({
           } catch (_) {
             return false;
           }
-          // The Alt+digit chord is complete and its keyup is swallowed by the
+          // The Cmd+digit chord is complete and its keyup is swallowed by the
           // native bridge on desktop, so hide the badges here rather than
           // waiting for a keyup that never arrives (mirrors openSessionAt).
           if (typeof requestHide === 'function') requestHide();
@@ -220,7 +266,7 @@ window.__ModuleLoader__.load({
      * (an icon child, no text — they carry an aria-label instead), while the
      * footer's text actions are [skip, submit] whose last is the primary button;
      * in a review card (no actions, pager only) the filter yields nothing, so
-     * Alt+S correctly does nothing instead of paging. We key on intrinsic
+     * Cmd+S correctly does nothing instead of paging. We key on intrinsic
      * textContent rather than class names (CSS-Module hashed) or aria-label
      * (added by an external Button primitive we can't inspect), so the
      * discriminator is DOM-self and robust. Clicking is a real `.click()`,
@@ -247,7 +293,7 @@ window.__ModuleLoader__.load({
       } catch (_) {
         return false;
       }
-      // The Alt+S chord is complete and its keyup is swallowed by the native
+      // The Cmd+S chord is complete and its keyup is swallowed by the native
       // bridge on desktop, so hide the badges here rather than waiting for a
       // keyup that never arrives (mirrors openSessionAt / option pick).
       if (typeof requestHide === 'function') requestHide();
@@ -262,7 +308,7 @@ window.__ModuleLoader__.load({
      * and must pass through untouched, (3) IME composition (handled at the
      * listener's top gate). Returns null when any guard fails, so callers
      * leave the key to the browser. The option buttons come from the same
-     * `askPopupTargets()` the Alt+digit select uses, so the navigable set
+     * `askPopupTargets()` the Cmd+digit select uses, so the navigable set
      * always matches the numbered shortcuts (design D4).
      *
      * `move(dir)` is pure focus navigation (never changes selection): +1 is
@@ -345,6 +391,47 @@ window.__ModuleLoader__.load({
       return true;
     }
 
+    /** Badge targets for the DSH built-in shortcuts in BUILTIN_BADGES.
+     *
+     * Resolves each command through the shortcut catalog snapshot (the same
+     * `aria-keyshortcuts` DSH renders on its own controls) and locates the
+     * control by that aria value — locale-independent and immune to the
+     * CSS-Module hash classes. Missing / hidden targets are skipped silently so
+     * a missing built-in never breaks the overlay. Empty when the catalog API is
+     * unavailable. */
+    function findBuiltinTargets(ctx) {
+      const shortcuts = getService(ctx, 'shortcuts');
+      if (!shortcuts || typeof shortcuts.catalog?.getSnapshot !== 'function') return [];
+      let commands = [];
+      try {
+        const snapshot = shortcuts.catalog.getSnapshot();
+        if (Array.isArray(snapshot)) commands = snapshot;
+      } catch (_) {
+        return [];
+      }
+      const targets = [];
+      for (const badge of BUILTIN_BADGES) {
+        const command = commands.find((c) => c && c.id === badge.id);
+        if (!command || !command.aria) continue;
+        const selector = '[aria-keyshortcuts="' + String(command.aria).replace(/"/g, '\\"') + '"]';
+        let el = null;
+        try {
+          el = document.querySelector(selector);
+        } catch (_) {
+          continue;
+        }
+        if (!el || !isVisible(el)) continue;
+        // Label the badge with the ACTUAL key from the binding's ARIA
+        // (e.g. "Meta+N" → "N", "Control+K" → "K") so it stays correct even if
+        // the user rebinds a built-in; fall back to the default keycap only if
+        // the ARIA has no key part to derive from.
+        const ariaParts = String(command.aria).split('+');
+        const keyCap = ariaParts.length > 0 ? ariaParts[ariaParts.length - 1] : '';
+        targets.push({ label: keyCap || badge.label, rect: el.getBoundingClientRect() });
+      }
+      return targets;
+    }
+
     /** Open the Nth displayed session by clicking its row, which reuses the
      *  sidebar's own `onClick → onOpen` path (including any workspace switch)
      *  rather than guessing at the preconditions of a direct service call.
@@ -360,7 +447,7 @@ window.__ModuleLoader__.load({
       } catch (_) {
         return false;
       }
-      // The Alt+digit chord is complete and its keyup is swallowed by the native
+      // The Cmd+digit chord is complete and its keyup is swallowed by the native
       // bridge, so hide the badges here rather than waiting for a keyup that
       // never arrives.
       if (typeof requestHide === 'function') requestHide();
@@ -436,7 +523,7 @@ window.__ModuleLoader__.load({
                 const activeRef = React.useRef(false);
                 activeRef.current = activeState[0];
 
-                // Expose a hide() to the module-level actions. Alt+digit swallows
+                // Expose a hide() to the module-level actions. Cmd+digit swallows
                 // its keyup, so the switch action calls this directly once it has
                 // completed — the deterministic "chord is over" signal.
                 React.useEffect(() => {
@@ -456,9 +543,9 @@ window.__ModuleLoader__.load({
                     };
                     // Ask popup open: badge the current question's option buttons
                     // with 1..N — the SAME askPopupTargets() the select action
-                    // uses, so badge digit always matches Alt+digit. Also badge
+                    // uses, so badge digit always matches Cmd+digit. Also badge
                     // the primary submit/next button with S (same predicate as
-                    // the Alt+S action).
+                    // the Cmd+S action).
                     const popup = askPopupTargets();
                     if (popup) {
                       popup.buttons.slice(0, 9).forEach((button, i) => push(button, String(i + 1)));
@@ -468,29 +555,39 @@ window.__ModuleLoader__.load({
                     push(findComposer(), 'I');
                     // Enumerate the SAME visible rows, in the SAME order, that
                     // the switch action uses, so badge digit always matches
-                    // Alt+digit.
+                    // Cmd+digit.
                     Array.from(document.querySelectorAll(SESSION_ROW_SELECTOR))
                       .filter(isVisible)
                       .slice(0, 9)
                       .forEach((row, i) => push(row, String(i + 1)));
+                    // Also badge DSH's own built-in shortcut targets (N/K/O)
+                    // via their injected aria-keyshortcuts, so the overlay
+                    // mirrors the built-in chords too. Only in the non-popup
+                    // (sidebar) branch: inside the popup the user is focused on
+                    // the question and sidebar built-ins are noise.
+                    targets.push(...findBuiltinTargets(ctx));
                     return targets;
                   }
                   // Simplest possible model, as originally requested: show the
-                  // numbered badges while Alt is held, hide it when Alt is
-                  // released. `gestureMatches` gates which keydown counts, and
-                  // the Alt keyup is what clears the overlay.
+                  // numbered badges while the primary modifier is held, hide it
+                  // when it is released. `gestureMatches` gates which keydown
+                  // counts, and the primary keyup is what clears the overlay.
                   function show(event) {
                     if (!gestureMatches(ctx, event)) return;
                     setTargets(findTargets());
                     setActive(true);
                   }
                   function onKeyUp(event) {
-                    // Hide when Alt is released. ALSO hide when a non-modifier
-                    // key is released: for Alt+digit the switch runs through the
-                    // native bridge and macOS skips the normal Alt keyup, so the
-                    // Alt-release alone would leave the badge stuck. Releasing the
-                    // digit means the chord is over either way.
-                    if (!event || !isModifierKey(event) || !event.altKey) setActive(false);
+                    // Hide when the primary modifier is released. Chromium reports
+                    // a modifier's own flag as still-true during its keyup, so the
+                    // release has to be recognised by the key itself (`isPrimaryKey`)
+                    // as well as by "the primary is no longer held". ALSO hide when
+                    // a non-modifier key is released: for Cmd+digit the switch runs
+                    // through the native bridge and macOS skips the normal Cmd
+                    // keyup, so the primary-release alone would leave the badge
+                    // stuck. Releasing the digit means the chord is over either way.
+                    if (!event || !isModifierKey(event)
+                      || isPrimaryKey(ctx, event) || !primaryHeld(ctx, event)) setActive(false);
                   }
                   function hide() {
                     setActive(false);
@@ -515,9 +612,10 @@ window.__ModuleLoader__.load({
         );
 
         // --- Register commands with DSH's shortcut registry (reference UI +
-        //     conflict detection). On Web `resolve` executes the action; on
-        //     Desktop it returns `pass` because the registry's DOM dispatch is
-        //     native-gated there and the DOM listener below is the executor. ---
+        //     conflict detection). `resolve` executes the action on BOTH
+        //     runtimes: on Web via the registry's DOM dispatch, and on Desktop
+        //     via the native keyboard bridge, which intercepts a bound primary
+        //     chord and dispatches it to this resolve. ---
         safely('register', () => {
           const shortcuts = getService(ctx, 'shortcuts');
           if (!shortcuts || typeof shortcuts.register !== 'function') return;
@@ -554,11 +652,12 @@ window.__ModuleLoader__.load({
                       : { status: 'blocked', reason: '弹窗没有第 ' + n + ' 个选项 / no option ' + n };
                   }
                   // Desktop: EXECUTE here so the native keyboard bridge can drive
-                  // the switch. On this macOS build the digit keydown never
-                  // reaches the renderer DOM (dead-key/menu swallow), so the DOM
-                  // listener never fires for digits — but the native bridge sees
-                  // the chord at the NSEvent layer and calls this resolve. Doing
-                  // the work here is what makes Cmd+Alt+digit actually switch.
+                  // the switch. The bridge intercepts a *bound* digit chord before
+                  // it reaches the renderer DOM, so Cmd+digit never becomes a DOM
+                  // keydown here — but the bridge still dispatches the chord to
+                  // this registered command, whose resolve does the work. (This
+                  // matches the file-header note; it is NOT a dead-key effect, as
+                  // Cmd+digit's keydown dispatches normally on macOS.)
                   return openSessionAt(ctx, index)
                     ? { status: 'handled', run: () => {} }
                     : { status: 'blocked', reason: '没有第 ' + n + ' 个会话 / no session ' + n };
@@ -599,47 +698,56 @@ window.__ModuleLoader__.load({
               regions: ['page', 'editable'],
               modals: ['sidebar'],
               resolve: (context) => {
-                if (desktop) return { status: 'pass' };
                 const composer = findComposer();
                 if (!composer) return { status: 'blocked', reason: '没有可聚焦的输入框 / no composer' };
                 if (context.target === composer || (context.region === 'editable' && composer.contains(context.target))) {
                   return { status: 'pass' };
                 }
-                return { status: 'handled', run: () => focusComposerEl(composer) };
+                return { status: 'handled', run: () => {
+                  // Desktop: the native keyboard bridge intercepts a *bound*
+                  // primary chord (Cmd+I) and swallows its keydown+keyup before
+                  // the renderer DOM, then dispatches it to this resolve — the
+                  // DOM capture listener never sees it. So the focus runs here,
+                  // and (like the digit/submit actions) the badges hide
+                  // deterministically via requestHide once the chord completes
+                  // (the swallowed keyup would otherwise leave them visible).
+                  if (focusComposerEl(composer) && typeof requestHide === 'function') requestHide();
+                } };
               }
             },
             'keyboard.focus-composer'
           );
         });
 
-        // --- Desktop executor: a capture-phase DOM listener. This is the only
-        //     path that reliably receives plain Alt combos inside the Desktop
-        //     shell (the registry's DOM dispatch is native-gated there). ---
+        // --- Desktop fallback executor: a capture-phase DOM listener. It only
+        //     sees chords the native keyboard bridge did NOT intercept (unbound
+        //     or rebound-away keys) — a *bound* primary chord is swallowed by
+        //     the bridge and executed by the registered command's `resolve`. ---
         if (desktop) {
           safely('desktop-listener', () =>
             ctx.effect(() => {
               function onKeyDown(event) {
                 if (!event.code) return;
-                // Plain Arrow/Space keys do NOT require the Alt gesture — they
-                // navigate/select inside an open ask popup. All other keys keep
-                // the gesture gate (they only act on an Alt chord). A plain
-                // nav key that fails the ask-popup guard is left to the browser.
+                // Plain Arrow/Space keys do NOT require the primary gesture —
+                // they navigate/select inside an open ask popup. All other keys
+                // keep the gesture gate (they only act on a primary chord). A
+                // plain nav key that fails the ask-popup guard is left to the browser.
                 const navKey = event.code === 'ArrowUp' || event.code === 'ArrowDown' || event.code === 'Space';
                 if (!navKey && !gestureMatches(ctx, event)) return;
                 // Skip during IME composition (mirrors the popup's own guard) —
                 // the composing keystroke belongs to the text field, not a chord.
                 if (event.isComposing || event.keyCode === 229) return;
                 let handled = false;
-                // KeyI (Alt+I) is a letter, so its keydown reaches the renderer
-                // DOM and this listener executes it — the same reliable path.
-                // Digits may NOT reach the DOM (native bridge intercepts a bound
-                // chord); those are handled by the registered command's `resolve`
-                // via the native bridge instead.
+                // KeyI / KeyS / digits: when a primary chord is BOUND it is
+                // intercepted by the native bridge and never reaches this
+                // listener (the registered command's `resolve` does the work).
+                // This listener only runs for chords the bridge did NOT
+                // intercept — e.g. a built-in rebound away from its default, or
+                // an unbound key — and mirrors the same action here.
                 if (event.code === 'KeyI') {
                   handled = focusComposerEl(findComposer());
                 } else if (event.code === 'KeyS') {
-                  // KeyS (Alt+S) is likewise a letter and reaches the renderer;
-                  // inside an open ask popup it submits/advances via the same
+                  // Inside an open ask popup it submits/advances via the same
                   // unified predicate as the registry resolve.
                   handled = clickSubmitPrimary();
                 } else if (event.code === 'ArrowDown') {

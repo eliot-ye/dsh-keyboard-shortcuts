@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Changelog entries are written by hand; the release flow itself is documented in
 [`​.github/workflows/README.md`](./.github/workflows/README.md).
 
+## [1.2.0] - 2026-12-15
+
+### Added
+
+- Hint badges for DSH's own built-in shortcuts: while the shortcut modifier is
+  held, the overlay now also badges `N` (new session), `K` (session search) and
+  `O` (add workspace). Each target is located via the `aria-keyshortcuts`
+  attribute DSH injects on the actual control, so it stays correct across DSH
+  versions and locales; a built-in whose button is absent or hidden is skipped.
+  The badges are drawn only when no ask popup is open.
+
+### Changed
+
+- Desktop shortcuts now use the primary modifier alone (`Cmd` on macOS / `Ctrl`
+  on Windows+Linux) instead of `Alt`, for both the bundle's own commands and the
+  ask-popup actions. `Alt`+key is a dead key on macOS and its keydown never
+  reaches the page reliably, so the old desktop chords could not fire; the
+  primary chord dispatches normally and matches DSH's own built-ins. Web is
+  unchanged (`Cmd/Ctrl` + `Alt`), because a bare primary is reserved there.
+
+### Fixed
+
+- `Cmd+I` (desktop) now focuses the message composer again, and the hint badges
+  hide as soon as the chord completes. The desktop keyboard bridge intercepts a
+  bound primary chord *before* it reaches the renderer DOM and dispatches it to
+  the registered command's `resolve`, so `focus-composer` must run there (it
+  previously returned `pass` and the capture listener never saw the keydown —
+  a leftover of the old `Alt`+key path, which is a dead key the bridge skips).
+  It now also calls `requestHide()` after focusing, matching the digit/`S`
+  actions, so the badges do not linger on the swallowed keyup.
+
 ## [1.0.0] - 2026-11-16
 
 ### Added
@@ -56,7 +87,8 @@ Changelog entries are written by hand; the release flow itself is documented in
   typecheck` and `npm test` steps that do not exist (the bundle is plain JS with
   no `scripts` section, `tsconfig.json`, or test suite). Added this changelog.
 
-[Unreleased]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/releases/tag/v1.1.0
 [1.0.0]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/releases/tag/v1.0.0

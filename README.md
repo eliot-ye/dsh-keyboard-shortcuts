@@ -16,8 +16,8 @@ part in conflict detection, and can be reassigned from DSH's settings.
 
 | Command | Desktop (macOS/Windows/Linux) | Web (macOS/Windows) |
 | --- | --- | --- |
-| `keyboard.session-1` .. `keyboard.session-9` | `Alt` + `1`..`9` | `Cmd/Ctrl` + `Alt` + `1`..`9` |
-| `keyboard.focus-composer` | `Alt` + `I` | `Cmd/Ctrl` + `Alt` + `I` |
+| `keyboard.session-1` .. `keyboard.session-9` | `Cmd/Ctrl` + `1`..`9` | `Cmd/Ctrl` + `Alt` + `1`..`9` |
+| `keyboard.focus-composer` | `Cmd/Ctrl` + `I` | `Cmd/Ctrl` + `Alt` + `I` |
 
 - **Session switching** opens the Nth sidebar session in the order DSH displays
   them (its grouping / recency / pin filter applied), by clicking the row — so it
@@ -28,6 +28,12 @@ part in conflict detection, and can be reassigned from DSH's settings.
 - While the modifier is held, a semi-transparent numbered badge is drawn on each
   target (`I` for the composer, `1`..`9` for the first nine visible sessions) and
   hidden on release.
+- The same overlay also badges **DSH's own built-in shortcuts** — `N` (new session),
+  `K` (session search) and `O` (add workspace) — so holding the modifier shows
+  every chord at once. Those targets are located via the `aria-keyshortcuts`
+  attribute DSH injects on the actual button, so they stay correct across DSH
+  versions and locales; a built-in whose button is absent or hidden is simply
+  skipped. The badges are drawn only when no ask popup is open.
 
 ## Ask popup shortcuts
 
@@ -36,8 +42,8 @@ the whole dialog can be answered from the keyboard:
 
 | Action | Desktop (macOS/Windows/Linux) | Web (macOS/Windows) |
 | --- | --- | --- |
-| Select option N (single choice) | `Alt` + `1`..`9` | `Cmd/Ctrl` + `Alt` + `1`..`9` |
-| Submit / advance | `Alt` + `S` | `Cmd/Ctrl` + `Alt` + `S` |
+| Select option N (single choice) | `Cmd/Ctrl` + `1`..`9` | `Cmd/Ctrl` + `Alt` + `1`..`9` |
+| Submit / advance | `Cmd/Ctrl` + `S` | `Cmd/Ctrl` + `Alt` + `S` |
 | Move highlight to next / previous option | `↓` / `↑` | `↓` / `↑` |
 | Select / deselect the highlighted option | `Space` | `Space` |
 
@@ -75,10 +81,12 @@ cooperating mechanisms:
   (digits, which the native bridge intercepts before they reach the page).
 
 On Desktop the primary modifier alone is used (`Cmd` on macOS / `Ctrl` on
-Windows+Linux) because its keydown dispatches normally; on Web `primary+Alt` is
-used because a bare primary is reserved there. `web:linux` is intentionally
-omitted: its allow-list admits only Slash/Comma/Period, so a `primary+Alt`
-default would make registration throw.
+Windows+Linux), matching DSH's own built-in chords and because `Cmd`+key's keydown
+dispatches normally (unlike `Alt`+digit, which is a dead key on macOS and never
+reaches the page as a plain chord). On Web `primary+Alt` is used because a bare
+primary is reserved there. `web:linux` is intentionally omitted: its allow-list
+admits only Slash/Comma/Period, so a `primary+Alt` default would make
+registration throw.
 
 ## Install
 
