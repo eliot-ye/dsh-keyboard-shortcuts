@@ -79,6 +79,20 @@ window.__ModuleLoader__.load({
     // dsh-client-ui-user-questions built output (see design D2).
     const ASK_FOOTER_SELECTOR = '[data-question-key] footer';
 
+    // Approval card (DSH `conversation.approval.card`) anchors: the composer-seat
+    // card is rooted at `[data-approval-key]`; its scroll body carries the stable
+    // `[data-approval-scroll]` and is wrapped by `.card`, whose LAST child is the
+    // `.actionRow` holding the two action buttons. `.card` / `.actionRow` are
+    // CSS-Module hashed, so they are reached structurally (body.parentElement /
+    // lastElementChild), never by class. The action row also holds a native
+    // `<input type="checkbox">` (not a button) plus `.actions > button`×2 ordered
+    // [Reject(outline), Allow(primary)] → buttons[0]=Reject, buttons[last]=Allow.
+    // Detail-slot buttons sit inside `.body`, before `.actionRow`, so a scoped
+    // `querySelectorAll('button')` never picks them up. Verified against
+    // dsh-client-ui-approval built output (see design D3).
+    const APPROVAL_SELECTOR = '[data-approval-key]';
+    const APPROVAL_SCROLL_SELECTOR = '[data-approval-scroll]';
+
     /** DSH built-in shortcuts whose targets get a hint badge while the primary
      *  modifier is held (the user's chosen subset). The target element is
      *  located via the `aria-keyshortcuts` attribute DSH injects on the actual
@@ -102,15 +116,27 @@ window.__ModuleLoader__.load({
      *  (Alt+digit is a dead key on macOS). Web keeps primary+Alt (bare primary
      *  is reserved there), and `web:linux` is omitted: its allow-list admits
      *  only Slash/Comma/Period, so a primary+Alt default there would make
-     *  `register` throw. */
-    function defaultsFor(code) {
-      return {
-        'desktop:macos': { code, modifiers: PRIMARY_ONLY },
-        'desktop:windows': { code, modifiers: PRIMARY_ONLY },
-        'desktop:linux': { code, modifiers: PRIMARY_ONLY },
-        'web:macos': { code, modifiers: PRIMARY_ALT },
-        'web:windows': { code, modifiers: PRIMARY_ALT }
+     *  `register` throw. `omit` drops profiles DSH reserves the key for (e.g.
+     *  Escape is a reserved default on `desktop:linux` — `bindingIssue` lists
+     *  Escape/Tab/Space/Backspace/Delete/Arrows as reserved for non-macOS/
+     *  Windows desktops), so a default that is valid nowhere must not make the
+     *  whole command fail `register` on every platform. */
+    function defaultsFor(code, omit, modifiers) {
+      omit = omit || [];
+      // `modifiers` overrides the per-runtime default so a single physical key can
+      // carry one binding shape on every profile (used for reject: Cmd+Shift+D).
+      // With two modifiers web stays inside its allow-list (>=3 is rejected), so
+      // the same shape works on desktop *and* web without the alt dance.
+      const mods = (profile) => modifiers || (profile.indexOf('web:') === 0 ? PRIMARY_ALT : PRIMARY_ONLY);
+      const profiles = {
+        'desktop:macos': { code, modifiers: mods('desktop:macos') },
+        'desktop:windows': { code, modifiers: mods('desktop:windows') },
+        'desktop:linux': { code, modifiers: mods('desktop:linux') },
+        'web:macos': { code, modifiers: mods('web:macos') },
+        'web:windows': { code, modifiers: mods('web:windows') }
       };
+      for (const key of omit) delete profiles[key];
+      return profiles;
     }
 
     /** Defensive service lookup: never assume a property accessor exists. */
@@ -296,6 +322,42 @@ window.__ModuleLoader__.load({
       // The Cmd+S chord is complete and its keyup is swallowed by the native
       // bridge on desktop, so hide the badges here rather than waiting for a
       // keyup that never arrives (mirrors openSessionAt / option pick).
+      if (typeof requestHide === 'function') requestHide();
+      return true;
+    }
+
+    /** Locate the approval card's action buttons, or null when the card is not
+     *  open / its action row is not locatable (anomalous DOM). Mirrors the shape
+     *  of `askPopupTargets()`: one predicate decides both "is the card open" and
+     *  "what to click", shared by the registry resolve, the desktop capture
+     *  listener and the hint overlay. Returns `{ reject, allow }` with
+     *  `reject = buttons[0]` (outline) and `allow = buttons[last]` (primary). */
+    function approvalButtons() {
+      const root = document.querySelector(APPROVAL_SELECTOR);
+      if (!root) return null;
+      const body = root.querySelector(APPROVAL_SCROLL_SELECTOR);
+      const card = body ? body.parentElement : null;      // .card (hashed class)
+      const actionRow = card ? card.lastElementChild : null; // .actionRow (last)
+      if (!actionRow) return null;
+      const buttons = Array.from(actionRow.querySelectorAll('button')).filter(isVisible);
+      if (buttons.length < 2) return null;
+      return { reject: buttons[0], allow: buttons[buttons.length - 1] };
+    }
+
+    /** Click the approval card's Allow (`'allow'`) or Reject (`'reject'`)
+     *  button, reusing DSH's own button handler. Returns false when there is no
+     *  such enabled button (card closed, or missing/disabled). On success the
+     *  badges are hidden deterministically via requestHide (the native bridge
+     *  swallows the primary chord's keyup on desktop, mirrors clickSubmitPrimary). */
+    function clickApprovalButton(which) {
+      const buttons = approvalButtons();
+      const button = which === 'allow' ? (buttons && buttons.allow) : (buttons && buttons.reject);
+      if (!button || button.disabled) return false;
+      try {
+        button.click();
+      } catch (_) {
+        return false;
+      }
       if (typeof requestHide === 'function') requestHide();
       return true;
     }
@@ -552,6 +614,18 @@ window.__ModuleLoader__.load({
                       push(submitPrimaryButton(), 'S');
                       return targets;
                     }
+                    // Approval card open: badge Allow with S and Reject with D
+                    // (Cmd+Shift+D) — the SAME approvalButtons() the Cmd+S /
+                    // Cmd+Shift+D actions use, so the badge label always matches
+                    // the chord. The card occupies the composer seat, so the
+                    // sidebar input/session badges are noise and are skipped
+                    // (mirrors the popup branch).
+                    const approval = approvalButtons();
+                    if (approval) {
+                      push(approval.allow, 'S');
+                      push(approval.reject, 'D');
+                      return targets;
+                    }
                     push(findComposer(), 'I');
                     // Enumerate the SAME visible rows, in the SAME order, that
                     // the switch action uses, so badge digit always matches
@@ -676,17 +750,52 @@ window.__ModuleLoader__.load({
               regions: ['page', 'editable'],
               modals: ['sidebar'],
               resolve: () => {
-                // Ask popup open: click its primary submit/next button. When
-                // the popup is closed or the button is disabled (busy / nothing
-                // answered / submit not allowed), do nothing and leave the S
-                // key to the browser — this shortcut owns S only inside an open
-                // popup.
-                return clickSubmitPrimary()
-                  ? { status: 'handled', run: () => {} }
-                  : { status: 'blocked', reason: '没有可提交的 ask 弹窗 / no ask popup to submit' };
+                // Ask popup open: click its primary submit/next button. The ask
+                // popup and the approval card share one composer seat (they never
+                // co-render), so when the popup is closed the approval card may be
+                // open instead — confirm it with the same S chord, since Allow is
+                // the card's primary (bottom) action just like the popup's submit.
+                if (clickSubmitPrimary()) return { status: 'handled', run: () => {} };
+                if (clickApprovalButton('allow')) return { status: 'handled', run: () => {} };
+                // Nothing open (or the card's button is disabled, e.g. already
+                // answered): leave the S key to the browser — this shortcut owns
+                // S only inside an open popup or approval card.
+                return { status: 'blocked', reason: '没有可提交的 ask 弹窗或可允许的审批 / no popup to submit or approval to allow' };
               }
             },
             'keyboard.ask-submit'
+          );
+
+          tryRegister(
+            {
+              id: 'keyboard.approval-reject',
+              label: () => '拒绝审批 / Reject approval',
+              aliases: ['reject approval', 'deny approval', '拒绝审批'],
+              // Cmd+Escape was unusable: DSH reserves Escape/Tab/Space/Backspace/
+              // Delete/Arrows as defaults on `desktop:linux` (and `register`
+              // validates every profile before committing, so one reserved
+              // profile silently killed the whole command on every platform),
+              // and Cmd+Escape did not dispatch on desktop. Reject instead rides
+              // KeyD (D = dismiss/decline), the SAME shape as every other action
+              // here: Cmd+D on desktop (a two-key chord like Cmd+S), Cmd+Alt+D on
+              // web (web needs two modifiers for a regular key). KeyD is not
+              // reserved on any profile and has no DSH menu accelerator, so it
+              // registers and dispatches everywhere.
+              defaults: defaultsFor('KeyD'),
+              regions: ['page', 'editable'],
+              modals: ['sidebar'],
+              resolve: () => {
+                // Reject the pending approval (the card's outline button). Cmd+D
+                // owns D only while an approval card is open — otherwise it is a
+                // no-op, so the chord has no side effect when nothing is pending.
+                // DSH's own bare Escape (approval.reject) stays focus-scoped in
+                // the card and is untouched.
+                return clickApprovalButton('reject')
+                  ? { status: 'handled', run: () => {} }
+                  : { status: 'blocked', reason: '没有可拒绝的审批 / no approval to reject' };
+              }
+            },
+            'keyboard.approval-reject'
           );
 
           tryRegister(
@@ -738,7 +847,7 @@ window.__ModuleLoader__.load({
                 // the composing keystroke belongs to the text field, not a chord.
                 if (event.isComposing || event.keyCode === 229) return;
                 let handled = false;
-                // KeyI / KeyS / digits: when a primary chord is BOUND it is
+                // KeyI / KeyS / KeyD / digits: when a primary chord is BOUND it is
                 // intercepted by the native bridge and never reaches this
                 // listener (the registered command's `resolve` does the work).
                 // This listener only runs for chords the bridge did NOT
@@ -748,8 +857,20 @@ window.__ModuleLoader__.load({
                   handled = focusComposerEl(findComposer());
                 } else if (event.code === 'KeyS') {
                   // Inside an open ask popup it submits/advances via the same
-                  // unified predicate as the registry resolve.
-                  handled = clickSubmitPrimary();
+                  // unified predicate as the registry resolve; with the popup
+                  // closed but an approval card open (same composer seat), the
+                  // same S chord confirms (Allow) the card.
+                  handled = clickSubmitPrimary() || clickApprovalButton('allow');
+                } else if (event.code === 'KeyD') {
+                  // Approval card open: reject via the same unified predicate as
+                  // the registry resolve. This is the DOM safety net for a Cmd+D
+                  // the native bridge swallowed without dispatching (bound chords
+                  // are normally executed by the resolve, not here).
+                  handled = clickApprovalButton('reject');
+                } else if (event.code === 'Escape') {
+                  // Legacy fallback for a rebind to the (desktop-reserved)
+                  // Cmd+Escape — normally the bridge rejects that default.
+                  handled = clickApprovalButton('reject');
                 } else if (event.code === 'ArrowDown') {
                   const nav = askOptionNav();
                   handled = nav ? nav.move(1) : false;
