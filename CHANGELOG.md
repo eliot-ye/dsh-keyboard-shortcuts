@@ -7,20 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Changelog entries are written by hand; the release flow itself is documented in
 [`​.github/workflows/README.md`](./.github/workflows/README.md).
 
-## [Unreleased]
-
-### Fixed
-
-- `keyboard.approval-reject` was bound to `Cmd/Ctrl`+`Esc` (Web:
-  `Cmd/Ctrl`+`Alt`+`Esc`), which never worked: DSH reserves `Escape` as a default
-  on `desktop:linux`, and `register` validates every profile before committing, so
-  that one reserved profile made the whole command silently fail to register on
-  **all** platforms; and `Cmd+Esc` does not dispatch on macOS desktop even when
-  registered. Rebound to `Cmd/Ctrl`+`D` (Web: `Cmd/Ctrl`+`Alt`+`D` — the same
-  shape as every other action): `KeyD` is reserved on no profile, and the two-key
-  chord dispatches normally. The Reject hint badge label is now `D` (was `Esc`).
-
-## [1.3.0] - 2026-12-24
+## [1.3.0] - 2026-12-28
 
 ### Added
 
@@ -30,19 +17,27 @@ Changelog entries are written by hand; the release flow itself is documented in
     approval by clicking its primary **Allow** button — the same chord that
     submits the ask popup, which shares the composer seat and never co-renders
     with the approval card. The ask popup keeps precedence when it is open.
-  - `keyboard.approval-reject` — a new command bound to `Cmd/Ctrl` + `Esc` (Web:
-    `Cmd/Ctrl` + `Alt` + `Esc`) that clicks the card's outline **Reject** button.
-    It is a no-op unless an approval card is open; `Cmd+Esc` is not used anywhere
-    by DSH, so nothing pre-empts it — the native bridge intercepts it as a bound
-    chord and dispatches it to the command's `resolve`, the same Desktop path the
-    other primary chords use.
+  - `keyboard.approval-reject` — a new command bound to `Cmd/Ctrl` + `D` (Web:
+    `Cmd/Ctrl` + `Alt` + `D`) that clicks the card's outline **Reject** button.
+    It is a no-op unless an approval card is open, and uses the same primary
+    chord shape as the other actions.
 - While the shortcut modifier is held, the hint overlay now badges the approval
-  card's **Allow** with `S` and **Reject** with `Esc`, using the same
+  card's **Allow** with `S` and **Reject** with `D`, using the same
   `approvalButtons()` predicate the two chords click — so the badge label always
   matches the chord.
 - Both chords reuse DSH's own button handling and `requestHide()` (the native
   bridge swallows the primary chord's keyup on Desktop), and fall back cleanly
   when the card is closed or its button is disabled.
+
+### Fixed
+
+- The initially planned Reject binding `Cmd/Ctrl`+`Esc` never worked: DSH
+  reserves `Escape` as a default on `desktop:linux`, and `register` validates
+  every profile before committing, so that one reserved profile made the whole
+  command silently fail to register on **all** platforms; `Cmd+Esc` also does not
+  dispatch on macOS desktop even when registered. The binding is therefore
+  `Cmd/Ctrl`+`D` (Web: `Cmd/Ctrl`+`Alt`+`D`): `KeyD` is reserved on no profile,
+  and the two-key chord dispatches normally. The Reject hint badge label is `D`.
 
 ### Changed
 
@@ -130,7 +125,6 @@ Changelog entries are written by hand; the release flow itself is documented in
   typecheck` and `npm test` steps that do not exist (the bundle is plain JS with
   no `scripts` section, `tsconfig.json`, or test suite). Added this changelog.
 
-[Unreleased]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.3.0...HEAD
 [1.3.0]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/eliot-ye/dsh-keyboard-shortcuts/compare/v1.1.0...v1.1.1
